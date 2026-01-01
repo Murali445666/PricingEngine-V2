@@ -1,0 +1,24 @@
+# Python Virtual Environment
+venv/
+env/
+ENV/
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment Variables (Secrets)
+.env
+
+# IDE Settings (VS Code, PyCharm)
+.vscode/
+.idea/
+
+# Mac OS artifacts (just in case)
+.DS_Store
+
+# Distribution / Packaging
+build/
+dist/
+*.egg-info/
