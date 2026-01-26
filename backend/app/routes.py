@@ -1,135 +1,134 @@
-from flask import Blueprint, request, jsonify
-from backend.app.models import db, Contract, ContractLine, RefRevCode
-from backend.app.engine.rules_evaluator import RulesEvaluator
-import uuid
+from flask import Blueprint, jsonify, request
+from backend.app.models import db, Contract, ContractSection, PricingPolicy, ContractParameter
+from backend.app.engine.rules_evaluator import PricingEngine
 
 api = Blueprint('api', __name__)
 
-# --- EXISTING PRICING ENDPOINT ---
-@api.route('/price', methods=['POST'])
-def price_claim():
-    data = request.get_json()
-    contract_id = data.get('contract_id')
-    claim_line = data.get('claim_line')
-
-    if not contract_id or not claim_line:
-        return jsonify({"error": "Missing contract_id or claim_line"}), 400
-
-    contract = Contract.query.get(contract_id)
-    if not contract:
-        return jsonify({"error": "Contract not found"}), 404
-
-    evaluator = RulesEvaluator(db.session)
-    result = evaluator.evaluate_contract(claim_line, contract)
-    return jsonify(result)
-
-# --- NEW MANAGEMENT ENDPOINTS (For React UI) ---
+# --- 1. CONTRACT MANAGEMENT ---
 
 @api.route('/contracts', methods=['GET'])
 def get_contracts():
-    """List all contracts for the dashboard"""
     contracts = Contract.query.all()
-    result = []
-    for c in contracts:
-        result.append({
-            "contract_id": c.contract_id,
-            "name": c.name,
-            "network_id": c.network_id,
-            "status": c.status
-        })
-    return jsonify(result)
+    return jsonify([{
+        'contract_id': c.contract_id,
+        'name': c.name,
+        'status': c.status
+    } for c in contracts])
 
 @api.route('/contracts/<contract_id>', methods=['GET'])
 def get_contract_details(contract_id):
-    """Get a single contract and its lines"""
-    c = Contract.query.get_or_404(contract_id)
+    contract = Contract.query.get_or_404(contract_id)
     
-    lines_data = []
-    for line in c.lines:
-        lines_data.append({
-            "line_id": line.line_id,
-            "service_type": line.service_type,
-            "code_range_start": line.code_range_start,
-            "payment_method": line.payment_method,
-            "percentage": float(line.percentage) if line.percentage else None,
-            "flat_rate": float(line.flat_rate) if line.flat_rate else None
+    sections_data = []
+    for section in contract.sections:
+        params_data = []
+        if section.policy:
+            for p in section.policy.parameters:
+                params_data.append({
+                    "param_id": p.param_id,
+                    "key": p.param_key,
+                    "value": p.param_value,
+                    "start_date": str(p.effective_start_date)
+                })
+
+        sections_data.append({
+            "section_id": section.section_id,
+            "name": section.section_name,
+            "priority": section.priority,
+            "interaction": section.interaction_type,
+            "scope": section.scope.scope_criteria if section.scope else {},
+            "policy": {
+                "type": section.policy.policy_type if section.policy else "NONE",
+                "params": params_data
+            }
         })
 
     return jsonify({
-        "contract_id": c.contract_id,
-        "name": c.name,
-        "organization_id": c.organization_id,
-        "network_id": c.network_id,
-        "lines": lines_data
+        "contract_id": contract.contract_id,
+        "name": contract.name,
+        "sections": sections_data
     })
 
-@api.route('/contracts', methods=['POST'])
-def create_contract():
-    """Create a new Contract + Lines"""
+# --- 2. PARAMETER MANAGEMENT ---
+
+@api.route('/parameters/<int:param_id>', methods=['PUT'])
+def update_parameter(param_id):
     data = request.json
+    param = ContractParameter.query.get_or_404(param_id)
     
-    # 1. Create Parent Contract
-    new_contract = Contract(
-        contract_id=data.get('contract_id'),
-        organization_id=data.get('organization_id'),
-        network_id=data.get('network_id'),
-        name=data.get('name'),
-        status='ACTIVE'
-    )
-    db.session.add(new_contract)
-
-    # 2. Create Children (Lines)
-    for line_data in data.get('lines', []):
-        new_line = ContractLine(
-            contract_id=new_contract.contract_id,
-            line_number=line_data.get('line_number', 1),
-            service_type=line_data.get('service_type'),
-            code_range_start=line_data.get('code_range_start'),
-            payment_method=line_data.get('payment_method'),
-            percentage=line_data.get('percentage'),
-            flat_rate=line_data.get('flat_rate')
-        )
-        db.session.add(new_line)
-
-    try:
-        db.session.commit()
-        return jsonify({"message": "Contract Created Successfully"}), 201
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 500
+    print(f"Updating Param {param_id}: {param.param_value} -> {data.get('value')}")
     
-
-# --- PARAMETER MANAGEMENT ENDPOINTS (PRD Section 11.4) ---
-
-@api.route('/contract_lines/<int:line_id>', methods=['PUT'])
-def update_contract_line(line_id):
-    """
-    Updates a specific pricing parameter (e.g. percentage or flat_rate)
-    for a single contract line.
-    """
-    data = request.json
-    line = ContractLine.query.get_or_404(line_id)
-
-    # Log the change (Audit Trail precursor)
-    print(f"Updating Line {line_id}: OLD %={line.percentage} -> NEW %={data.get('percentage')}")
-
-    # Update fields if provided
-    if 'percentage' in data:
-        line.percentage = data['percentage']
-    
-    if 'flat_rate' in data:
-        line.flat_rate = data['flat_rate']
+    if 'value' in data:
+        param.param_value = str(data['value'])
         
-    if 'payment_method' in data:
-        line.payment_method = data['payment_method']
+    db.session.commit()
+    return jsonify({"message": "Parameter updated", "new_value": param.param_value})
 
-    try:
-        db.session.commit()
-        return jsonify({
-            "message": "Parameter updated successfully",
-            "line_id": line.line_id,
-            "new_percentage": str(line.percentage)
-        })
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 500
+# --- 3. PRICING EXECUTION ---
+
+@api.route('/price', methods=['POST'])
+def calculate_price():
+    data = request.json
+    contract_id = data.get('contract_id')
+    line_data = data.get('claim_line')
+    
+    engine = PricingEngine(db.session)
+    result = engine.calculate_price(contract_id, line_data)
+    
+    return jsonify(result)
+
+# --- 4. BATCH EXECUTION ---
+
+@api.route('/batch-price', methods=['POST'])
+def batch_price_claims():
+    """
+    Complex Batch Processor.
+    Accepts: JSON list of claims.
+    Returns: Processed results + Summary Stats.
+    """
+    data = request.json
+    claims = data.get('claims', []) 
+    
+    results = []
+    total_allowed = 0.0
+    errors = 0
+    
+    # Instantiate Engine ONCE (Reuse DB session)
+    engine = PricingEngine(db.session)
+    
+    print(f"--- STARTING BATCH FOR {len(claims)} CLAIMS ---")
+    
+    for claim in claims:
+        c_id = claim.get('claim_id')
+        contract_id = claim.get('contract_id')
+        line_data = claim.get('line_data')
+        
+        try:
+            # Execute Pricing
+            price_result = engine.calculate_price(contract_id, line_data)
+            allowed = price_result['allowed_amount']
+            
+            results.append({
+                "claim_id": c_id,
+                "status": "SUCCESS",
+                "allowed": allowed,
+                "method": price_result['pricing_method'],
+                "trace": price_result['logs'] # <--- CHANGED TO RETURN FULL LIST
+            })
+            total_allowed += allowed
+            
+        except Exception as e:
+            errors += 1
+            results.append({
+                "claim_id": c_id,
+                "status": "ERROR",
+                "message": str(e)
+            })
+
+    summary = {
+        "processed_count": len(claims),
+        "total_financial_impact": round(total_allowed, 2),
+        "error_count": errors
+    }
+    
+    return jsonify({"summary": summary, "details": results})

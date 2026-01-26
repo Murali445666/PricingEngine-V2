@@ -3,10 +3,6 @@ from sqlalchemy.dialects.mysql import TINYINT
 from datetime import datetime
 
 db = SQLAlchemy()
-
-# ---------------------------------------------------------
-# CONFIGURATION
-# ---------------------------------------------------------
 MASTER_DB_SCHEMA = 'claim_pricing_master'
 
 # ==========================================
@@ -25,146 +21,109 @@ class Contract(db.Model):
     end_date = db.Column(db.Date, nullable=True)
     status = db.Column(db.String(20), default='DRAFT')
 
-    lines = db.relationship('ContractLine', backref='contract', lazy=True)
+    # Relationships
+    sections = db.relationship('ContractSection', backref='contract', lazy=True, order_by='ContractSection.priority')
 
-class ContractLine(db.Model):
-    __tablename__ = 'cnt_contract_line'
+class ContractSection(db.Model):
+    __tablename__ = 'cnt_section'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
 
-    line_id = db.Column(db.Integer, primary_key=True)
+    section_id = db.Column(db.Integer, primary_key=True, autoincrement=True)
     contract_id = db.Column(db.String(50), db.ForeignKey(f'{MASTER_DB_SCHEMA}.cnt_contract.contract_id'))
-    line_number = db.Column(db.Integer)
-    service_type = db.Column(db.String(50))
-    code_range_start = db.Column(db.String(20))
-    code_range_end = db.Column(db.String(20))
-    payment_method = db.Column(db.String(50))
-    percentage = db.Column(db.Numeric(10, 2))
-    flat_rate = db.Column(db.Numeric(15, 2))
-    effective_start_date = db.Column(db.Date)
-
-class ConfigPricingRules(db.Model):
-    __tablename__ = 'config_pricing_rules'
-    __table_args__ = {'schema': MASTER_DB_SCHEMA}
-
-    rule_id = db.Column(db.Integer, primary_key=True)
-    rule_name = db.Column(db.String(100))
+    
+    section_name = db.Column(db.String(100))
     priority = db.Column(db.Integer)
-    contract_id = db.Column(db.Integer)
-    rev_code_pattern = db.Column(db.String(10))
-    methodology = db.Column(db.String(50))
-    is_active = db.Column(TINYINT(1))
+    interaction_type = db.Column(db.String(20)) # 'BASE', 'ADD'
+    
+    scope = db.relationship('SectionScope', backref='section', uselist=False, cascade="all, delete-orphan")
+    policy = db.relationship('PricingPolicy', backref='section', uselist=False, cascade="all, delete-orphan")
 
-# ==========================================
-# 2. ORGANIZATION / NETWORK
-# ==========================================
-
-class Organization(db.Model):
-    __tablename__ = 'org_organization'
+class SectionScope(db.Model):
+    __tablename__ = 'cnt_section_scope'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
 
-    organization_id = db.Column(db.String(50), primary_key=True)
-    name = db.Column(db.String(255), nullable=False)
-    type = db.Column(db.String(50))
-    tax_id = db.Column(db.String(50))
+    scope_id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    section_id = db.Column(db.Integer, db.ForeignKey(f'{MASTER_DB_SCHEMA}.cnt_section.section_id'))
+    scope_criteria = db.Column(db.JSON) 
 
-class Network(db.Model):
-    __tablename__ = 'net_network'
+class PricingPolicy(db.Model):
+    __tablename__ = 'cnt_policy'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
 
-    network_id = db.Column(db.String(50), primary_key=True)
-    name = db.Column(db.String(255), nullable=False)
-    payer_entity = db.Column(db.String(255))
+    policy_id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    section_id = db.Column(db.Integer, db.ForeignKey(f'{MASTER_DB_SCHEMA}.cnt_section.section_id'))
+    
+    policy_type = db.Column(db.String(50)) # e.g. 'RBRVS_CALC', 'DRG_BASE', 'PER_DIEM_TIERED'
+    
+    parameters = db.relationship('ContractParameter', backref='policy', lazy=True, cascade="all, delete-orphan")
 
-class Patient(db.Model):
-    __tablename__ = 'org_patient'
+class ContractParameter(db.Model):
+    __tablename__ = 'cnt_parameter'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
 
-    patient_id = db.Column(db.String(50), primary_key=True)
-    first_name = db.Column(db.String(100))
-    last_name = db.Column(db.String(100))
-    dob = db.Column(db.Date)
-    gender = db.Column(db.String(1))
-    subscriber_id = db.Column(db.String(50))
-    zip_code = db.Column(db.String(10))
+    param_id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    policy_id = db.Column(db.Integer, db.ForeignKey(f'{MASTER_DB_SCHEMA}.cnt_policy.policy_id'))
+    
+    param_key = db.Column(db.String(50))
+    param_value = db.Column(db.String(100))
+    data_type = db.Column(db.String(20))
+    
+    effective_start_date = db.Column(db.Date)
+    effective_end_date = db.Column(db.Date)
 
 # ==========================================
-# 3. REFERENCE DOMAIN (UPDATED)
+# 2. REFERENCE DOMAIN
 # ==========================================
 
 class RefOppsAddendumB(db.Model):
     __tablename__ = 'ref_opps_addendum_b'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
-
     addendum_id = db.Column(db.BigInteger, primary_key=True)
     hcpcs_code = db.Column(db.String(10), index=True)
-    effective_start_date = db.Column(db.Date, nullable=False)
-    effective_end_date = db.Column(db.Date, nullable=False)
-    status_indicator = db.Column(db.String(2), nullable=False)
-    apc_id = db.Column(db.String(10))
-    relative_weight = db.Column(db.Numeric(10, 4))
     payment_rate = db.Column(db.Numeric(10, 2))
-    copay_amount = db.Column(db.Numeric(10, 2))
-    description = db.Column(db.String(255))
-    change_flag = db.Column(db.String(2))
 
 class RefPfsRbrvs(db.Model):
     __tablename__ = 'ref_pfs_rbrvs'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
-
     cpt_code = db.Column(db.String(10), primary_key=True)
     work_rvu = db.Column(db.Numeric(10, 4))
     pe_rvu = db.Column(db.Numeric(10, 4))
     mp_rvu = db.Column(db.Numeric(10, 4))
     conversion_factor = db.Column(db.Numeric(10, 4))
 
-class RefDrugPricing(db.Model):
-    __tablename__ = 'ref_drug_pricing'
+class RefGpci(db.Model):
+    __tablename__ = 'ref_geo_gpci'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
+    geo_id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    locality_code = db.Column(db.String(10)) 
+    description = db.Column(db.String(100))  
+    gpci_work = db.Column(db.Numeric(6, 4))
+    gpci_pe = db.Column(db.Numeric(6, 4))
+    gpci_mp = db.Column(db.Numeric(6, 4))
 
-    price_id = db.Column(db.BigInteger, primary_key=True)
-    hcpcs_code = db.Column(db.String(10))
-    ndc_code = db.Column(db.String(11))
-    price_type = db.Column(db.String(10))
-    unit_price = db.Column(db.Numeric(12, 4))
-    package_size = db.Column(db.Integer)
-    effective_start_date = db.Column(db.Date, nullable=False)
-    effective_end_date = db.Column(db.Date, nullable=False)
-
-class RefGeoCbsa(db.Model):
-    __tablename__ = 'ref_geo_cbsa'
+# --- [NEW] DRG WEIGHTS FOR HOSPITAL PRICING ---
+class RefDrgWeight(db.Model):
+    __tablename__ = 'ref_drg_weight'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
     
-    zip_code = db.Column(db.String(5), primary_key=True)
-    county_name = db.Column(db.String(100))
-    state_code = db.Column(db.String(2))
-    cbsa_code = db.Column(db.String(10))
-    cbsa_name = db.Column(db.String(100))
-    rural_indicator = db.Column(TINYINT(1))
+    drg_code = db.Column(db.String(4), primary_key=True)
+    weight = db.Column(db.Numeric(10, 4))
 
-# --- UPDATED CLASS HERE ---
 class RefRevCode(db.Model):
     __tablename__ = 'ref_rev_code'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
-    
     rev_code = db.Column(db.String(4), primary_key=True)
     description = db.Column(db.String(255))
-    
-    # New Columns matching your 'Sophisticated' Schema
-    major_category = db.Column(db.String(100)) # Replaces 'category'
-    sub_category = db.Column(db.String(100))
-    reporting_group = db.Column(db.String(50))
-    
     effective_start_date = db.Column(db.Date)
     effective_end_date = db.Column(db.Date)
 
 # ==========================================
-# 4. TRANSACTION DOMAIN (Log Tables)
+# 3. LOGS & TRANSACTIONS
 # ==========================================
 
 class TxnClaimHeader(db.Model):
     __tablename__ = 'txn_claim_header'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
-
     claim_id = db.Column(db.String(50), primary_key=True)
     patient_id = db.Column(db.String(50))
     provider_id = db.Column(db.String(50))
@@ -177,7 +136,6 @@ class TxnClaimHeader(db.Model):
 class TxnClaimLine(db.Model):
     __tablename__ = 'txn_claim_line'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
-
     claim_line_id = db.Column(db.Integer, primary_key=True)
     claim_id = db.Column(db.String(50))
     line_number = db.Column(db.Integer)
@@ -191,10 +149,10 @@ class TxnClaimLine(db.Model):
 class TxnPricingLog(db.Model):
     __tablename__ = 'txn_pricing_log'
     __table_args__ = {'schema': MASTER_DB_SCHEMA}
-    
-    log_id = db.Column(db.Integer, primary_key=True)
+    log_id = db.Column(db.Integer, primary_key=True, autoincrement=True)
     claim_id = db.Column(db.String(50))
     line_number = db.Column(db.Integer)
+    section_name = db.Column(db.String(100))
     step_name = db.Column(db.String(100))
     input_value = db.Column(db.String(255))
     operation = db.Column(db.String(50))
